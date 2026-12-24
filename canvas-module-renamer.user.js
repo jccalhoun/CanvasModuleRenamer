@@ -1,11 +1,12 @@
 // ==UserScript==
 // @name         Canvas Module Renamer
 // @namespace    https://github.com/jccalhoun
-// @version      1.2.1
+// @version      1.3.1
 // @description  Rename Canvas modules to match a class schedule, with a live preview and undo
 // @match        https://ivylearn.ivytech.edu/courses/*
 // @grant        GM_getValue
 // @grant        GM_setValue
+// @downloadURL  https://raw.githubusercontent.com/jccalhoun/CanvasModuleRenamer/main/canvas-module-renamer.user.js
 // @run-at       document-idle
 // @noframes
 // ==/UserScript==
@@ -47,12 +48,15 @@
     const end = parseIso(s.end);
     const mondayOf = d => new Date(d.getTime() - ((d.getUTCDay() + 6) % 7) * DAY_MS);
     const firstMonday = mondayOf(start);
+    // If entries overlap, the longest wins, so a holiday inside a break doesn't split the break.
+    const length = n => parseIso(n.to || n.from) - parseIso(n.from);
+    const longestFirst = noClass.slice().sort((a, b) => length(b) - length(a));
     const weeks = new Map();
     for (let t = start.getTime(); t <= end.getTime(); t += DAY_MS) {
       const date = new Date(t);
       if (!s.days.includes(date.getUTCDay())) continue;
       const iso = date.toISOString().slice(0, 10);
-      const off = noClass.find(n => iso >= n.from && iso <= (n.to || n.from));
+      const off = longestFirst.find(n => iso >= n.from && iso <= (n.to || n.from));
       const key = mondayOf(date).getTime();
       if (!weeks.has(key)) weeks.set(key, []);
       weeks.get(key).push({ date, iso, off });
@@ -191,7 +195,13 @@
       const text = await response.text();
       if (response.ok) {
         // Canvas puts "while(1);" in front of JSON sent to a browser session.
-        return { data: JSON.parse(text.replace(/^while\(1\);/, '')), link: response.headers.get('Link') || '' };
+        let data;
+        try {
+          data = JSON.parse(text.replace(/^while\(1\);/, ''));
+        } catch (e) {
+          throw new Error('Canvas sent back a page instead of data. You may be signed out. Reload the page and try again.');
+        }
+        return { data, link: response.headers.get('Link') || '' };
       }
       const busy = response.status === 429 || response.status >= 500 ||
         (response.status === 403 && /rate limit/i.test(text));
@@ -380,7 +390,9 @@
     if (!data || data.type !== 'canvas-module-renamer-calendars' || !Array.isArray(data.calendars)) {
       throw new Error('That is not a calendar file exported from this script.');
     }
-    const isDate = v => v === '' || (/^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(parseIso(v)));
+    // JavaScript turns 2026-02-31 into March 3, so check that the date survives a round trip.
+    const isDate = v => v === '' || (/^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(parseIso(v)) &&
+      parseIso(v).toISOString().slice(0, 10) === v);
     return data.calendars.map(c => {
       if (!c || typeof c.id !== 'string' || !c.id || typeof c.name !== 'string' || !Array.isArray(c.dates)) {
         throw new Error('The calendar file is damaged.');
@@ -682,8 +694,13 @@
       if (new Set(names).size < names.length) {
         warnings.push('Some new names are identical. For one module per week, choose only one meeting day.');
       }
+      const usesTopic = settings.format.includes('{topic}');
+      const losing = usesTopic ? 0 : [...assigned].filter(([r, slot]) => r.checked && !slot.missed && r.topic.trim()).length;
+      if (losing) {
+        warnings.push('This format has no {topic}, so ' + plural(losing) + ' will lose the topic from the name.');
+      }
       const first = slots.find(s => !s.missed);
-      const sample = first && formatName(settings.format, first, 'Sample');
+      const sample = usesTopic && first && formatName(settings.format, first, 'Sample');
       if (sample && (!SCHEDULED.test(sample) || extractTopic(sample) !== 'Sample')) {
         warnings.push('This format works now, but next term you will need to select the modules and fix the topics by hand. Starting with the week or date and ending with {topic} avoids that.');
       }
@@ -695,7 +712,10 @@
       r.topicInput.readOnly = !!(r.checked && r.slot && r.slot.missed);
     });
     rows.forEach(r => {
-      if (!r.checked) r.state = 'off-row', r.status = 'Not selected';
+      if (!r.checked) {
+        r.state = 'off-row';
+        r.status = r.slot ? 'Not selected, but covers ' + shortDate(r.slot.date) : 'Not selected';
+      }
       else if (problem) r.state = '', r.status = '';
       else if (!r.newName && isNoClassTopic(r.topic)) r.state = 'off-row', r.status = 'Left alone: no matching break';
       else if (!r.newName) r.state = 'problem', r.status = 'No class date';
@@ -753,7 +773,7 @@
     yesButton.textContent = pending === 'undo' ? 'Yes, restore' : 'Yes, rename';
     yesButton.disabled = noButton.disabled = busy;
     yesButton.hidden = noButton.hidden = !pending;
-    closeButton.disabled = busy;
+    closeButton.disabled = refreshButton.disabled = busy;
     body.inert = busy;
   }
 
@@ -809,6 +829,17 @@
         row.error = 'Failed: ' + e.message;
       }
     }
+    if (done < entry.items.length) {
+      // Drop renames that never happened, so Undo doesn't offer an empty batch.
+      // If Canvas can't be reached, keep them all: some may have gone through.
+      try {
+        const now = await liveNames();
+        entry.items = entry.items.filter(item => now.get(item.id) !== item.oldName);
+        GM_setValue(HISTORY_KEY, entry.items.length ? history.concat(entry).slice(-MAX_RUNS) : history);
+      } catch (e) {
+        console.warn('[Module Renamer] Could not recheck names after a failed rename.', e);
+      }
+    }
     const failed = todo.length - done;
     return {
       text: 'Renamed ' + plural(done) + '.' + (failed ? ' ' + plural(failed) + ' not renamed. See the Status column.' : ''),
@@ -852,6 +883,14 @@
 
   // --- Dialog --------------------------------------------------------------
 
+  const refreshButton = el('button', {
+    type: 'button',
+    onclick: () => run(async () => {
+      await refreshRows();
+      rows.forEach(r => { r.error = ''; });
+      return { text: 'Loaded the latest names from Canvas.', bad: false };
+    }),
+  }, 'Refresh from Canvas');
   const closeButton = el('button', { type: 'button', onclick: () => dialog.close() }, 'Close');
   const body = el('div', { class: 'body' },
     el('aside', {},
@@ -873,7 +912,7 @@
     'aria-label': 'Rename modules',
     oncancel: e => { if (busy) e.preventDefault(); },
     onclose: () => { if (pageIsStale) location.reload(); },
-  }, el('header', {}, el('h2', {}, 'Rename modules'), closeButton), body,
+  }, el('header', {}, el('h2', {}, 'Rename modules'), refreshButton, closeButton), body,
   el('footer', {}, messages, undoButton, applyButton, noButton, yesButton));
 
   async function open() {

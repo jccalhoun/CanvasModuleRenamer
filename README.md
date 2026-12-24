@@ -8,6 +8,8 @@ A userscript that renames the modules in a Canvas course to match your class sch
 | week 1 day 2 Wednesday June 25, 2026: Listening | Week 1 Wed 1/13: Listening |
 | week 2 day 1 Monday June 30, 2026: Emotions | Week 2 Mon 1/18: No class - MLK Day |
 
+**This script only changes module names.** It doesn't move, delete, or publish anything. When a module becomes "No class," its content is still in it until you move it in Canvas.
+
 It was written for Ivy Tech Community College, but it can work at other schools that use Canvas. See [Using it at another school](#using-it-at-another-school).
 
 ## Features
@@ -43,9 +45,13 @@ To fill in many topics at once, copy a list with one topic per line and paste it
 
 ### Missed class days
 
-**A single day off** uses up the module for that day, which is renamed "No class." The other modules keep their usual dates. The script doesn't move content, so it lists the skipped modules for you to empty yourself in Canvas.
+**A single day off** uses up the module for that day, which is renamed "No class." The other modules keep their usual dates. The script lists the skipped modules so you know which ones to empty.
 
 **A full week off** only uses a module if you already have one for it, such as "Spring break - no class." Otherwise, naming continues after the break. Enter the break as one range of at least five days.
+
+If no-class entries overlap, the longest one is used.
+
+**Numbering:** a full break week doesn't get a week number unless you turn that on under **Numbering**. A missed day still counts as a day, so if Monday is off, Wednesday is still day 2.
 
 If the script guesses wrong, change it in the **Missed class days** list. Uncheck a day if the course has no module for it.
 
@@ -69,6 +75,12 @@ Pick a format from the list, or choose **Custom** and use these placeholders:
 | `{topic}` | Listening |
 
 Start a custom format with the week or date and end it with `{topic}`. That lets the script find the topic again next term.
+
+**Names without topics:** leave a module's topic box empty and its name ends after the date, such as "Week 3 Mon 6/23." To leave topics out of every name, use a custom format without `{topic}`, such as `Week {week} {weekday} {date}`. The script warns you if that would remove topics your modules already have.
+
+### Undo
+
+**Undo last rename** puts back the names from your last rename in that course. You can use it again to go back further, up to 10 renames. It skips any module that was renamed again or deleted in Canvas since then, so it may restore only some of them.
 
 ### Where your settings are saved
 
@@ -94,7 +106,9 @@ Some schools use their own address, such as `https://canvas.yourschool.edu/cours
 // @match        https://ivylearn.ivytech.edu/courses/*
 ```
 
-To cover more than one address, add another `@match` line for each. If you edit the code, installing a newer version replaces your edits. For lasting changes, fork this repo and install from your fork.
+To cover more than one address, add another `@match` line for each.
+
+Also delete the `@downloadURL` line, or an automatic update from this repo could replace your edits. If you fork the repo to share your own version, point that line at your fork instead.
 
 Reload the Modules page, and the button should appear.
 
@@ -141,8 +155,17 @@ After that, modules that start with "Week" are no longer selected automatically.
 - **The button doesn't appear.** Check that the match rule fits your Canvas address, that the script is turned on, and that you're on the Modules page. If Modules is your course home page, try the Modules link in the course menu.
 - **"Canvas error 401" or "403."** You may be signed out, or you may not have permission to edit modules in that course.
 - **"Canvas error 422."** Reload the page and try again.
-- **A module says "Skipped: changed in Canvas."** Its name changed after you opened the panel. Close and reopen the panel to load the new name.
+- **A module says "Skipped: changed in Canvas."** Its name changed after you opened the panel. Click **Refresh from Canvas** to load the new name, then rename again.
+- **Some modules weren't renamed.** The Status column shows why. Fix the problem, then click **Rename** again. Only the remaining modules are changed.
 - **The names are off by one class.** Look for a module that is checked but shouldn't be, or a wrong choice in **Missed class days**.
+
+## Tests
+
+The schedule and naming code has tests that run without Canvas. With [Node.js](https://nodejs.org/) 20 or later:
+
+```
+node --test
+```
 
 ## License
 
